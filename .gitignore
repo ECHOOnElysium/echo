@@ -1,0 +1,9 @@
+node_modules/
+contracts/out/
+contracts/cache/
+.env
+*.log
+_studio/
+brand/
+*.dev.json
+data/

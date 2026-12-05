@@ -1,0 +1,83 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Documentation · ECHO</title>
+<meta name="description" content="How ECHO mirrors Hyperliquid's HIP-4 outcome markets on Elysium: the order book, the oracle, fees, contracts and API.">
+<link rel="icon" href="/favicon.svg"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300..700&family=Geist+Mono:wght@400&display=swap" rel="stylesheet"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/app.css">
+<style>.toc{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}.prose{max-width:860px}.prose h3{scroll-margin-top:110px}.prose ul{color:var(--fog);margin:0 0 14px 20px;line-height:1.7;max-width:740px}.prose li{margin-bottom:6px}.prose .tbl{margin:0 0 20px}.prose td{font-size:12.5px}.prose td:first-child{color:var(--ice);text-transform:none;letter-spacing:0;font-size:12.5px;white-space:nowrap}.prose td:last-child{color:var(--fog);font-family:var(--display);font-size:14.5px;word-break:normal}</style>
+</head><body>
+<main class="app"><div class="wrap" style="padding:0">
+  <div class="pagehead"><h1>Documentation</h1><p>What ECHO is, how an order becomes a share, how a result crosses from Hyperliquid, and every function that can move funds.</p></div>
+  <div class="toc"><a class="chip" href="#what">Overview</a><a class="chip" href="#shares">Shares</a><a class="chip" href="#book">Order book</a><a class="chip" href="#prices">Prices</a><a class="chip" href="#oracle">Settlement</a><a class="chip" href="#fees">Fees</a><a class="chip" href="#contracts">Contracts</a><a class="chip" href="#run">Keeper</a><a class="chip" href="#api">API</a><a class="chip" href="#risks">Risks</a></div>
+  <div class="prose">
+    <h3 id="what">Overview</h3>
+    <p>Hyperliquid's HIP-4 added outcome markets to HyperCore: fully collateralized contracts with two sides, priced between 0 and 1, that settle to a fraction when the event resolves. ECHO makes every one of those outcomes tradable on Elysium, in an order book that lives entirely inside one contract.</p>
+    <p>Three things are read from Hyperliquid: the list of outcomes (ids, names, sides, rules, expiry), the reference price shown next to our book, and the settlement value. Everything else happens on Elysium: orders, matching, custody of USDC, shares and payouts.</p>
+    <table class="tbl"><tr><td>chain</td><td id="dChain">Elysium (chain id 99901), gas paid in HYPE</td></tr><tr><td>collateral</td><td id="dUsdc">USDC</td></tr><tr><td>OutcomeBook</td><td id="dBook">not deployed on this chain yet</td></tr><tr><td>MirrorOracle</td><td id="dOracle">not deployed on this chain yet</td></tr><tr><td>fee address</td><td id="dSink">set at deployment</td></tr><tr><td>arbiter</td><td id="dArb">set at deployment</td></tr></table>
+
+    <h3 id="shares">Shares and pairs</h3>
+    <p>A market is identified by the Hyperliquid outcome id, for example <code>59399</code>. It has two sides, numbered 0 and 1, named as Hyperliquid names them: Yes and No, Long and Short, Over and Under, or two team names.</p>
+    <p>One share of side 0 plus one share of side 1 is a pair, and a pair is always backed by exactly 1 USDC held in the book. Pairs are created when two buyers meet (or by calling <code>split</code>) and destroyed when two sellers meet (or by calling <code>merge</code>). So at any moment the USDC backing a market equals the number of pairs outstanding, and the contract exposes that number.</p>
+    <p>At settlement the oracle gives a value <code>v</code> between 0 and 1. A share of side 0 redeems for <code>v</code> USDC and a share of side 1 for <code>1 - v</code>. For a binary outcome <code>v</code> is 1 or 0. For a scalar outcome it can be any fraction, carried to six decimals.</p>
+    <p>Shares use six decimals like USDC and move in steps of 0.001 share. The smallest order is 1 share.</p>
+
+    <h3 id="book">The order book</h3>
+    <p>The book is quoted in the price of side 0, in tenths of a cent from 0.1¢ to 99.9¢. A bid buys side 0 and an ask sells it. Because the two sides always sum to a dollar, each can be funded two ways:</p>
+    <table class="tbl"><tr><td>bid, funded with USDC</td><td>Buy side 0 at p. Locks p per share.</td></tr><tr><td>bid, funded with side 1 shares</td><td>Sell side 1 at 1 - p. Locks the shares.</td></tr><tr><td>ask, funded with side 0 shares</td><td>Sell side 0 at p. Locks the shares.</td></tr><tr><td>ask, funded with USDC</td><td>Buy side 1 at 1 - p. Locks 1 - p per share.</td></tr></table>
+    <p>The app hides this: you choose a side and Buy or Sell, and it sends the right combination. When a bid meets an ask, what happens depends on how each was funded:</p>
+    <ul><li><b style="color:var(--ice)">USDC meets USDC.</b> Two buyers. Their payments add up to 1 USDC a share, and the book mints a pair: side 0 to the bidder, side 1 to the asker.</li><li><b style="color:var(--ice)">USDC meets shares.</b> A buyer and a seller of the same side. The shares change hands and the USDC goes to the seller.</li><li><b style="color:var(--ice)">Shares meet shares.</b> Two sellers. The pair is burned and its dollar is split between them at the trade price.</li></ul>
+    <p>Matching is price first, then time: an incoming order trades with the best-priced resting orders, oldest first, and always at the resting order's price. If your limit is better than the price you get, you keep the difference. What does not trade rests in the book unless you ticked "fill now only". Every call bounds the number of resting orders it may trade against (<code>maxFills</code>), and an order that hits that bound while it still crosses the book is not rested, so the book can never cross itself.</p>
+    <p>Proceeds are credited to your balance inside the book (<code>cash</code>). The next order spends that balance first and pulls only the shortfall from your wallet. <code>withdraw</code> sends any amount of it to your wallet.</p>
+
+    <h3 id="prices">How prices line up with Hyperliquid</h3>
+    <p>The book here is its own market, so its price is set by the orders people place on Elysium. Nothing forces it to equal Hyperliquid's. What ties them together is that a share here and a share there pay the same at settlement: if Yes is 58¢ on Hyperliquid and offered at 52¢ here, buying here and selling there locks in the gap. Each market page shows both books side by side to make that visible.</p>
+    <p>The repository includes a quoter (<code>scripts/quoter.mjs</code>) that anyone can run with their own wallet and USDC. It keeps a bid and an offer around Hyperliquid's mid on the busiest outcomes. It has no special access: it places ordinary orders.</p>
+
+    <h3 id="oracle">Settlement: how a result crosses</h3>
+    <p>Elysium contracts cannot read HyperCore directly, so the result has to be carried over. The MirrorOracle does that with bonded reports:</p>
+    <ul><li><b style="color:var(--ice)">Report.</b> After Hyperliquid settles an outcome, anyone calls <code>report(id, value)</code> and posts a bond of <span class="cBond">100</span> USDC. The value is Hyperliquid's <code>settleFraction</code> in millionths. Trading in that market closes at once; resting orders can still be cancelled.</li><li><b style="color:var(--ice)">Window.</b> For <span class="cWin">2 hours</span> anyone may call <code>challenge(id, otherValue)</code> with the same bond.</li><li><b style="color:var(--ice)">Finalize.</b> If nobody challenged, anyone calls <code>finalize(id)</code>. The value is final forever, the bond is returned and <code>redeem</code> opens.</li><li><b style="color:var(--ice)">Ruling.</b> If it was challenged, the arbiter calls <code>rule(id, value)</code> with the value Hyperliquid published. Whoever reported that value receives both bonds. If Hyperliquid has not settled the outcome at all, the arbiter calls <code>dismiss(id)</code>: the report is erased, the challenger receives both bonds and trading reopens.</li><li><b style="color:var(--ice)">Timeout.</b> If the arbiter does not act within <span class="cRul">3 days</span>, anyone calls <code>timeout(id)</code>: the market settles at one half, each side pays 50¢, and both bonds are returned.</li></ul>
+    <p>Hyperliquid's result is public: <code>{"type":"settledOutcome","outcome":id}</code> on its info API returns the settle fraction. That makes a wrong report easy to prove and expensive to make. The site's keeper reports results within about a minute of Hyperliquid publishing them and challenges any report that does not match, but it holds no privileged role in the contracts.</p>
+    <p>What the arbiter can and cannot do: it can decide a challenged report, inside the ruling period. It cannot report, cannot touch an unchallenged result, cannot change a final value, and has no access to the book or to anyone's funds. Bonds are credited, never pushed, and are withdrawn with <code>collect()</code>.</p>
+
+    <h3 id="fees">Fees</h3>
+    <p>One fee exists. It is paid by the incoming order on the part that trades at once, and it is <span class="cFee">1%</span> of the smaller of <code>p</code> and <code>1 - p</code> per share, where <code>p</code> is the trade price.</p>
+    <table class="tbl"><tr><td>trade at 50¢</td><td>0.5¢ a share</td></tr><tr><td>trade at 80¢ or 20¢</td><td>0.2¢ a share</td></tr><tr><td>trade at 95¢ or 5¢</td><td>0.05¢ a share</td></tr><tr><td>resting order filled</td><td>free</td></tr><tr><td>place, cancel, split, merge, redeem, deposit, withdraw</td><td>free (gas only)</td></tr></table>
+    <p>The fee is credited inside the book to the fee address. Both the rate and the address are immutable, and the contract refuses to be deployed with a rate above 2%.</p>
+
+    <h3 id="contracts">Contracts</h3>
+    <p>Two contracts, Solidity 0.8.24, no owner, no proxy, no pause. Constructor values are immutable.</p>
+    <p><b style="color:var(--ice)">OutcomeBook</b></p>
+    <table class="tbl"><tr><td>place(market, isBid, useShares, price, amount, flags, maxFills)</td><td>Limit order. Flags: 0 limit, 1 fill now only, 2 post only.</td></tr><tr><td>cancel(id) · cancelMany(ids)</td><td>Owner only. Returns exactly what the order still locks.</td></tr><tr><td>split(market, amount) · merge(market, amount)</td><td>1 USDC to a pair, and back. Merge works at any time.</td></tr><tr><td>redeem(market)</td><td>After the oracle is final: every share you hold becomes USDC.</td></tr><tr><td>deposit(amount) · withdraw(amount)</td><td>Move USDC between your wallet and your balance in the book.</td></tr><tr><td>transferShares(market, side, to, amount)</td><td>Send shares to another address.</td></tr><tr><td>best · depth · snapshot · ordersOf · marketsPage</td><td>Views: top of book, price levels, one-call market state, your orders, every market ever used.</td></tr><tr><td>totalCash · totalBacking · totalLocked</td><td>Their sum always equals the USDC the book holds.</td></tr></table>
+    <p><b style="color:var(--ice)">MirrorOracle</b></p>
+    <table class="tbl"><tr><td>report(id, value)</td><td>Anyone, with a bond.</td></tr><tr><td>challenge(id, value)</td><td>Anyone, inside the window, with a bond and a different value.</td></tr><tr><td>finalize(id)</td><td>Anyone, after an unchallenged window.</td></tr><tr><td>rule(id, value) · dismiss(id)</td><td>Arbiter only, on a challenged report, inside the ruling period.</td></tr><tr><td>timeout(id)</td><td>Anyone, after the ruling period: settles at one half.</td></tr><tr><td>collect()</td><td>Withdraw bonds returned or won.</td></tr></table>
+    <p>The test suite covers each way two orders can meet, price-time priority, exact refunds, every oracle path, and a randomised run of seventy actions between four traders, repeated two thousand times, that checks after every action that the book is solvent and never crossed, and at the end that every dollar is paid back out.</p>
+
+    <h3 id="run">Run a keeper or a quoter</h3>
+    <p>Anyone can do what this site's keeper does. Start the server with a funded key and it will report, challenge and finalize:</p>
+    <pre>KEEPER_KEY=0x…  BOOK_ADDR=0x…  ORACLE_ADDR=0x…  npm start</pre>
+    <p>The key needs HYPE for gas and enough USDC for the bonds it has outstanding. To quote markets with your own funds:</p>
+    <pre>QUOTER_KEY=0x…  BOOK_ADDR=0x…  npm run quote</pre>
+    <p>For a full local copy (a local chain, the contracts, a keeper, a quoter and this site, reading live Hyperliquid data): <code>npm install &amp;&amp; npm run build &amp;&amp; npm run dev</code>.</p>
+
+    <h3 id="api">API</h3>
+    <p>Read-only JSON, no key. Amounts are strings in millionths (USDC and shares both use six decimals); book prices are integers in thousandths of a dollar; Hyperliquid prices are decimals between 0 and 1.</p>
+    <table class="tbl"><tr><td>GET /api/config</td><td>Chain, contract addresses, fee, bond, window.</td></tr><tr><td>GET /api/stats</td><td>Outcomes mirrored, volume, backing, open order value, block.</td></tr><tr><td>GET /api/markets</td><td>Every live Hyperliquid outcome, grouped by question, with Hyperliquid's mid and the best bid and ask here.</td></tr><tr><td>GET /api/market/:id</td><td>One outcome: rules, both books, price history, oracle state, recent trades.</td></tr><tr><td>GET /api/account/:address</td><td>Book balance, positions and open orders of an address.</td></tr><tr><td>GET /api/trades</td><td>The latest trades across all markets.</td></tr><tr><td>GET /api/keeper</td><td>The keeper's address and its recent actions.</td></tr></table>
+    <pre id="curl">curl https://…/api/market/59399</pre>
+
+    <h3 id="risks">Risks</h3>
+    <ul><li><b style="color:var(--ice)">Contract risk.</b> The contracts are open source and tested, and have not been audited yet. A bug could lose funds.</li><li><b style="color:var(--ice)">Settlement risk.</b> A wrong report that nobody challenges inside the window becomes final. A challenged report depends on the arbiter ruling honestly; if it does not rule at all, the market settles at one half.</li><li><b style="color:var(--ice)">Liquidity.</b> A book with few orders has wide prices. Limit orders protect you from paying more than you chose.</li><li><b style="color:var(--ice)">Stale orders.</b> A resting order stays live until a result is reported here. If the event is decided and your order is still in the book, someone can take it. Cancel orders before a market's expiry.</li><li><b style="color:var(--ice)">Source risk.</b> Results follow Hyperliquid. If Hyperliquid settles an outcome in a way you disagree with, the same value applies here.</li><li><b style="color:var(--ice)">USDC.</b> Shares are backed and paid in USDC and carry its risks.</li></ul>
+    <p>ECHO is an independent project. It is not operated or endorsed by Hyperliquid or Elysium. Prediction markets are restricted in some places; check what applies to you.</p>
+  </div>
+</div></main>
+<script type="module">
+import { chrome, APP, $, config, usd } from '/common.js';
+chrome(APP, ['/markets', 'Open markets']);
+$('curl').textContent = `curl ${location.origin}/api/market/59399`;
+config().then((c) => {
+  const link = (a) => (c.explorer ? `<a href="${c.explorer}/address/${a}" target="_blank" rel="noopener" style="color:var(--q);font-family:var(--mono);font-size:12.5px;word-break:break-all">${a}</a>` : `<span style="font-family:var(--mono);font-size:12.5px;word-break:break-all">${a}</span>`);
+  $('dChain').textContent = `${c.network} (chain id ${c.chainId}), gas paid in ${c.gas}`;
+  if (!c.book) return;
+  $('dBook').innerHTML = link(c.book); $('dOracle').innerHTML = link(c.oracle); if (c.usdc) $('dUsdc').innerHTML = 'USDC · ' + link(c.usdc); if (c.sink) $('dSink').innerHTML = link(c.sink); if (c.arbiter) $('dArb').innerHTML = link(c.arbiter);
+  const set = (cls, v) => document.querySelectorAll('.' + cls).forEach((e) => (e.textContent = v)), dur = (s) => (s % 86400 === 0 ? s / 86400 + (s === 86400 ? ' day' : ' days') : s % 3600 === 0 ? s / 3600 + (s === 3600 ? ' hour' : ' hours') : Math.round(s / 60) + ' minutes');
+  if (c.window) { set('cBond', usd(c.bond, 0)); set('cWin', dur(c.window)); set('cRul', dur(c.ruling)); set('cFee', c.feeBps / 100 + '%'); }
+});
+</script>
+</body></html>

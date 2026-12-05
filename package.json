@@ -1,0 +1,18 @@
+{
+  "name": "echo",
+  "version": "0.1.0",
+  "description": "ECHO: an onchain order book on Elysium that mirrors Hyperliquid's HIP-4 outcome markets. Every outcome is a market, every share is backed by USDC in a contract with no owner, and settlement follows Hyperliquid.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node _dev/dev.mjs",
+    "build": "cd contracts && forge build",
+    "test": "cd contracts && forge test && cd .. && node test/hl.test.mjs && node test/e2e.mjs",
+    "deploy": "node scripts/deploy.mjs",
+    "quote": "node scripts/quoter.mjs"
+  },
+  "dependencies": { "ethers": "6.13.4" }
+}

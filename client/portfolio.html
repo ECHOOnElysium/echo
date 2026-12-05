@@ -1,0 +1,57 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Portfolio · ECHO</title>
+<link rel="icon" href="/favicon.svg"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300..700&family=Geist+Mono:wght@400&display=swap" rel="stylesheet"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/app.css">
+<script src="/vendor/ethers.umd.min.js" defer></script>
+</head><body>
+<main class="app"><div class="wrap" style="padding:0">
+  <div class="pagehead"><h1>Portfolio</h1><p id="who">Your balance, shares and resting orders, read from the book contract.</p></div>
+  <div id="gate" class="empty"><p style="margin-bottom:18px">Connect a wallet to see your balance, positions and orders.</p><button class="btn solid" id="conn">Connect wallet</button> <button class="btn" id="dev" style="display:none">Use the local test wallet</button></div>
+  <div id="body" style="display:none">
+    <div class="stats"><div><span>usdc in the book</span><b id="bCash">…</b></div><div><span>usdc in your wallet</span><b id="bWallet">…</b></div><div><span>shares, at hyperliquid prices</span><b id="bPos">…</b></div><div><span>resting in orders</span><b id="bOrd">…</b></div></div>
+    <div class="grid2" style="margin-top:20px" id="cash">
+      <div class="panel pad"><h3>Deposit</h3><p class="dim" style="font-size:14px">Optional. Orders pull USDC from your wallet when the book balance is short; depositing first means one approval instead of one per order.</p><label for="dAmt">Amount</label><div class="field"><input id="dAmt" inputmode="decimal" placeholder="0.00" autocomplete="off"><em>usdc</em></div><div class="quick"><button data-d="100">100</button><button data-d="1000">1,000</button><button data-d="max">Wallet balance</button></div><button class="btn solid wide" id="dGo">Deposit</button></div>
+      <div class="panel pad"><h3>Withdraw</h3><p class="dim" style="font-size:14px">Proceeds from sales, redemptions and cancelled orders land in your book balance. Withdraw sends them to your wallet. Nobody else can move them.</p><label for="wAmt">Amount</label><div class="field"><input id="wAmt" inputmode="decimal" placeholder="0.00" autocomplete="off"><em>usdc</em></div><div class="quick"><button data-w="max">Whole balance</button></div><button class="btn wide" id="wGo">Withdraw</button></div>
+    </div>
+    <div class="panel" style="margin-top:20px"><div class="hd"><span>positions</span><span id="pN"></span></div><div class="scroll"><table class="t" id="pos"></table></div></div>
+    <div class="panel" style="margin-top:20px"><div class="hd"><span>open orders</span><button class="x" id="cAll" style="display:none">Cancel all</button></div><div class="scroll"><table class="t" id="ord"></table></div></div>
+    <div class="panel" style="margin-top:20px;display:none" id="owedP"><div class="hd"><span>oracle bonds</span><span></span></div><div class="mini"><div class="it"><span>Bonds returned or won<small>from results you reported or challenged</small></span><span id="owed"></span><button class="x go" id="collect">Collect</button></div></div></div>
+  </div>
+</div></main>
+<script type="module">
+import { chrome, APP, $, esc, big, sh, usd, cents, hlc, short, wallet, send, toast, why, config, orderText } from '/common.js';
+chrome(APP, null, { app: true });
+let a = null, busy = false;
+const run = async (label, fn) => { if (busy) { toast('Wait for the transaction in progress to finish.'); return; } busy = true; const rc = await send(label, fn); busy = false; await load(); return rc; };
+const units = (v) => { const n = parseFloat(v); return n > 0 ? BigInt(Math.round(n * 1e6)) : 0n; };
+function paint() {
+  const on = !!wallet.account; $('gate').style.display = on ? 'none' : ''; $('body').style.display = on && a ? '' : 'none'; if (!on || !a) return;
+  $('who').textContent = `Balance, shares and resting orders of ${short(a.address, 8)}, read from the book contract.`;
+  let posV = 0, ordV = 0n;
+  for (const p of a.positions) { const v0 = p.status === 3 ? p.value / 1e6 : p.hl ?? (p.last ? p.last / 1000 : 0.5); posV += (Number(p.side0) * v0 + Number(p.side1) * (1 - v0)); }
+  for (const o of a.orders) if (!o.shares) ordV += o.isBid ? (BigInt(o.amount) * BigInt(o.price)) / 1000n : BigInt(o.amount) - (BigInt(o.amount) * BigInt(o.price)) / 1000n;
+  $('bCash').textContent = '$' + usd(a.cash); $('bWallet').textContent = '$' + usd(a.wallet); $('bPos').textContent = '$' + usd(posV); $('bOrd').textContent = '$' + usd(ordV);
+  $('pN').textContent = a.positions.length ? a.positions.length + (a.positions.length === 1 ? ' market' : ' markets') : '';
+  $('pos').innerHTML = a.positions.length ? '<tr><th>market</th><th class="r">shares</th><th class="r">hyperliquid</th><th class="r">book here</th><th class="r">worth</th><th></th></tr>' + a.positions.flatMap((p) => [[0, p.side0], [1, p.side1]].filter(([, v]) => BigInt(v) > 0n).map(([i, v]) => {
+    const fin = p.status === 3, px = fin ? (i === 0 ? p.value : 1e6 - p.value) / 1e6 : p.hl === null ? null : i === 0 ? p.hl : 1 - p.hl, bid = i === 0 ? p.bid : p.ask ? 1000 - p.ask : 0, ask = i === 0 ? p.ask : p.bid ? 1000 - p.bid : 0;
+    return `<tr><td><a href="/market?id=${p.id}&side=${i}">${esc(p.title)}</a><small>${esc(p.sides[i])}${fin ? ' · final' : p.status ? ' · settling' : ''}</small></td><td class="r">${sh(v)}</td><td class="r">${fin ? (px * 100).toFixed(2) + '¢ final' : hlc(px)}</td><td class="r">${fin ? '–' : cents(bid) + ' / ' + cents(ask)}</td><td class="r">${px === null ? '–' : '$' + usd(Number(v) * px)}</td><td class="r">${fin ? `<button class="x go" data-r="${p.id}">Redeem</button>` : `<a class="x" href="/market?id=${p.id}&side=${i}">Trade</a>`}</td></tr>`; })).join('') : '<tr><td class="dim" style="color:var(--fog)">No shares yet. Pick a market and buy a side.</td></tr>';
+  $('pos').querySelectorAll('[data-r]').forEach((b) => (b.onclick = () => run('Redeem', () => wallet.book.redeem(+b.dataset.r))));
+  $('ord').innerHTML = a.orders.length ? '<tr><th>market</th><th>order</th><th class="r">shares</th><th class="r">price</th><th></th></tr>' + a.orders.map((o) => { const t = orderText(o); return `<tr><td><a href="/market?id=${o.market}&side=${t.side}">${esc(o.title)}</a><small>order ${o.id}</small></td><td class="${t.verb === 'Buy' ? 'up' : 'dn'}">${t.verb} ${esc(t.name)}</td><td class="r">${sh(o.amount)}</td><td class="r">${cents(t.price)}</td><td class="r"><button class="x" data-c="${o.id}">Cancel</button></td></tr>`; }).join('') : '<tr><td class="dim" style="color:var(--fog)">No resting orders.</td></tr>';
+  $('ord').querySelectorAll('[data-c]').forEach((b) => (b.onclick = () => run('Cancel order', () => wallet.book.cancel(+b.dataset.c))));
+  $('cAll').style.display = a.orders.length > 1 ? '' : 'none';
+  $('owedP').style.display = BigInt(a.owed) > 0n ? '' : 'none'; $('owed').textContent = usd(a.owed) + ' USDC';
+}
+async function load() { if (!wallet.account) { a = null; return paint(); } try { a = await wallet.account$(); } catch {} paint(); }
+$('conn').onclick = () => wallet.connect().catch((e) => toast(why(e), true));
+$('dev').onclick = () => wallet.connect('dev').catch((e) => toast(why(e), true));
+config().then((c) => { if (c.devKey) $('dev').style.display = ''; });
+document.querySelectorAll('[data-d]').forEach((b) => (b.onclick = () => ($('dAmt').value = b.dataset.d === 'max' ? (Number(a.wallet) / 1e6).toFixed(2) : b.dataset.d)));
+document.querySelector('[data-w]').onclick = () => ($('wAmt').value = (Number(a.cash) / 1e6).toFixed(6).replace(/\.?0+$/, ''));
+$('dGo').onclick = async () => { const v = units($('dAmt').value); if (!v) return toast('Enter an amount to deposit.', true); if (v > BigInt(a.wallet)) return toast('That is more USDC than your wallet holds.', true);
+  if (BigInt(a.allowance) < v && !(await run('Approve ' + usd(v) + ' USDC', () => wallet.usdc.approve(wallet.book.target, v)))) return;
+  if (await run('Deposit', () => wallet.book.deposit(v))) $('dAmt').value = ''; };
+$('wGo').onclick = async () => { const v = units($('wAmt').value); if (!v) return toast('Enter an amount to withdraw.', true); if (v > BigInt(a.cash)) return toast('That is more than your book balance.', true); if (await run('Withdraw', () => wallet.book.withdraw(v))) $('wAmt').value = ''; };
+$('cAll').onclick = () => run('Cancel orders', () => wallet.book.cancelMany(a.orders.map((o) => o.id)));
+$('collect').onclick = () => run('Collect bonds', () => wallet.oracle.collect());
+wallet.onChange(load); paint(); setInterval(load, 5000);
+</script>
+</body></html>
