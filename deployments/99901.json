@@ -1,0 +1,12 @@
+{
+  "usdc": "0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65",
+  "oracle": "0x1356810e34aF065ABcBeb2Dc5237F05037259d95",
+  "book": "0x395e0AB6D8c3ae543a4C78D3857d9EeaA038752a",
+  "arbiter": "0x002A5dF51Fd50361AB06bEE668aa582D04615566",
+  "sink": "0x7f018ABceCDe9f0586aD427046fF7B4be827d484",
+  "bond": "10000000",
+  "window": 7200,
+  "ruling": 259200,
+  "feeBps": 100,
+  "block": 18987398
+}
