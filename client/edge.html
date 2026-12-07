@@ -1,0 +1,54 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Edge · ECHO</title>
+<meta name="description" content="Every gap between ECHO's onchain book and Hyperliquid's price for the same outcome, ranked live.">
+<link rel="icon" href="/favicon.svg"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300..700&family=Geist+Mono:wght@400&display=swap" rel="stylesheet"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/app.css">
+<script src="/vendor/ethers.umd.min.js" defer></script>
+<style>.gap{font:400 15px var(--mono);white-space:nowrap}.t td small{display:block}.t tr.hot td{background:rgba(80,227,194,.06)}</style>
+</head><body>
+<main class="app"><div class="wrap" style="padding:0">
+  <div class="pagehead"><h1>Edge</h1><p>One outcome, two order books. This board ranks every market by the gap between the best price resting on Elysium and Hyperliquid's price for the same outcome id, after the taker fee.</p></div>
+  <div class="stats"><div><span>books open here</span><b id="sN">…</b></div><div><span>cheaper here than hyperliquid</span><b id="sC" class="up">…</b></div><div><span>widest gap, after fee</span><b id="sW">…</b></div><div><span>average spread here</span><b id="sS">…</b></div></div>
+  <div class="tools"><div class="chips" id="chips"></div><select id="sort" aria-label="sort"><option value="gap">Widest gap first</option><option value="tight">Tightest spread first</option><option value="soon">Ending soonest</option></select><input id="q" placeholder="Search markets" aria-label="Search markets"></div>
+  <div class="panel"><div class="hd"><span>buy here against hyperliquid's mid</span><span id="cap"></span></div><div class="scroll"><table class="t" id="rows"><tr><td class="dim" style="color:var(--fog)">Reading both books…</td></tr></table></div></div>
+  <p class="note" id="foot"></p>
+</div></main>
+<script type="module">
+import { chrome, APP, $, api, esc, cents, hlc, until } from '/common.js';
+chrome(APP, null, { app: true });
+let data = null, cfg = {}, mode = 'All';
+const MODES = ['All', 'Cheaper here', 'Yes', 'No'];
+// one row per side that can be bought from the book: what it costs here, what Hyperliquid says it is worth, the gap after the fee
+function build() {
+  const out = [], bps = cfg.feeBps ?? 100;
+  for (const g of data.groups) for (const o of g.outcomes) {
+    if (o.fallback || o.status || o.hl === null || o.hl === undefined || !(o.bid || o.ask)) continue;
+    const title = g.outcomes.length > 1 ? g.title + ': ' + o.title : g.title, spread = o.bid && o.ask ? o.ask - o.bid : null;
+    for (const side of [0, 1]) {
+      const px = side === 0 ? o.ask : o.bid ? 1000 - o.bid : 0; if (!px) continue;
+      const ref = (side === 0 ? o.hl : 1 - o.hl) * 1000, fee = (Math.min(px, 1000 - px) * bps) / 10000, gap = ref - px - fee;
+      out.push({ id: o.id, side, name: o.sides[side], title, cat: g.category, expiry: g.expiry, px, ref, fee, gap, spread });
+    }
+  }
+  return out;
+}
+const c1 = (t) => (t / 10).toFixed(1) + '¢', sign = (t) => (t >= 0 ? '+' : '−') + (Math.abs(t) / 10).toFixed(2) + '¢';
+function paint() {
+  if (!data) return;
+  const all = build(), q = $('q').value.trim().toLowerCase(), sort = $('sort').value;
+  $('chips').innerHTML = MODES.map((m) => `<button class="chip ${m === mode ? 'on' : ''}" data-m="${m}">${m}</button>`).join('');
+  $('chips').querySelectorAll('button').forEach((b) => (b.onclick = () => { mode = b.dataset.m; paint(); }));
+  let rows = all.filter((r) => (mode === 'All' || (mode === 'Cheaper here' ? r.gap > 0 : r.side === (mode === 'Yes' ? 0 : 1))) && (!q || r.title.toLowerCase().includes(q)));
+  rows.sort(sort === 'tight' ? (a, b) => (a.spread ?? 1e9) - (b.spread ?? 1e9) || b.gap - a.gap : sort === 'soon' ? (a, b) => a.expiry - b.expiry || b.gap - a.gap : (a, b) => b.gap - a.gap);
+  const books = new Set(all.map((r) => r.id)), cheap = all.filter((r) => r.gap > 0), sp = [...new Map(all.filter((r) => r.spread !== null).map((r) => [r.id, r.spread])).values()];
+  $('sN').textContent = books.size.toLocaleString(); $('sC').textContent = cheap.length.toLocaleString() + (cheap.length === 1 ? ' side' : ' sides');
+  $('sW').textContent = all.length ? sign(Math.max(...all.map((r) => r.gap))) : '–'; $('sS').textContent = sp.length ? c1(sp.reduce((a, b) => a + b, 0) / sp.length) : '–';
+  $('cap').textContent = rows.length ? rows.length + (rows.length === 1 ? ' side' : ' sides') : '';
+  $('rows').innerHTML = rows.length ? '<tr><th>market</th><th>buy</th><th class="r">price here</th><th class="r">hyperliquid</th><th class="r">fee</th><th class="r">gap after fee</th><th></th></tr>' + rows.slice(0, 80).map((r) => `<tr class="${r.gap > 0 ? 'hot' : ''}"><td><a href="/market?id=${r.id}&side=${r.side}">${esc(r.title)}</a><small>${esc(r.cat)}${r.expiry ? ' · ends ' + until(r.expiry) : ''} · outcome ${r.id}</small></td><td class="${r.side === 0 ? 'up' : ''}">${esc(r.name)}</td><td class="r">${cents(r.px)}</td><td class="r">${c1(r.ref)}</td><td class="r">${(r.fee / 10).toFixed(2)}¢</td><td class="r gap ${r.gap > 0 ? 'up' : 'dn'}">${sign(r.gap)}</td><td class="r"><a class="x ${r.gap > 0 ? 'go' : ''}" href="/market?id=${r.id}&side=${r.side}">Trade</a></td></tr>`).join('')
+    : `<tr><td class="dim" style="color:var(--fog)">${all.length ? 'Nothing matches that filter right now.' : data.block ? 'No book has two-sided prices yet. Rest the first order on any market and it shows up here.' : 'The book is not deployed on this chain yet.'}</td></tr>`;
+  $('foot').textContent = `A positive gap means the share costs less on Elysium than Hyperliquid's mid price, fee included. Hyperliquid's mid is a reference, not a quote you can always fill. Prices read ${data.midsAt ? until(data.midsAt) : 'never'} · book read at block ${(data.block || 0).toLocaleString()}.`;
+}
+async function load() { try { [data, cfg] = await Promise.all([api('/api/markets'), api('/api/config')]); paint(); } catch {} }
+$('q').oninput = paint; $('sort').onchange = paint;
+load(); setInterval(load, 6000);
+</script>
+</body></html>

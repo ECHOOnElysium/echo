@@ -248,7 +248,7 @@ if (keeper || arbiterKey) every(keeperRun, +(process.env.KEEPER_MS || (MAINNET ?
 
 // ------------------------------------------------------------------ http
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
-const PAGES = { '/': 'index.html', '/markets': 'markets.html', '/market': 'market.html', '/portfolio': 'portfolio.html', '/docs': 'docs.html' };
+const PAGES = { '/': 'index.html', '/markets': 'markets.html', '/market': 'market.html', '/portfolio': 'portfolio.html', '/edge': 'edge.html', '/docs': 'docs.html' };
 const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
 const needBook = (res) => { if (book && K.done) return false; json(res, 503, { error: book ? 'the chain is not answering yet' : 'contracts are not deployed on this chain yet' }); return true; };
 
