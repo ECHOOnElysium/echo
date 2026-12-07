@@ -27,6 +27,14 @@ export async function deployAll(signer, { usdc, arbiter, sink, bond = DEFAULTS.b
   return { usdc, oracle: await oracle.getAddress(), book: await book.getAddress(), arbiter, sink, bond: bond.toString(), window, ruling, feeBps, block };
 }
 
+/** Deploys the factory for quantum-safe accounts (HashAccountFactory). It has no constructor arguments and no owner. */
+export async function deployQuantum(signer, log = () => {}) {
+  const p = new URL('../contracts/out/HashAccount.sol/HashAccountFactory.json', import.meta.url);
+  if (!existsSync(p)) throw new Error('contracts are not built: run "npm run build" first (HashAccountFactory)');
+  const a = JSON.parse(readFileSync(p, 'utf8')), c = await new ethers.ContractFactory(a.abi, a.bytecode.object, signer).deploy();
+  await c.waitForDeployment(); const at = await c.getAddress(); log(`HashAccountFactory deployed at ${at}`); return at;
+}
+
 /** Starts a local anvil chain and resolves once it answers. */
 export async function startAnvil(port, chainId = 31337) {
   // Foundry installs to ~/.foundry/bin, which is not always on PATH for GUI-launched processes.

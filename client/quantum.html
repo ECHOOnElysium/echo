@@ -1,0 +1,112 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quantum accounts · ECHO</title>
+<meta name="description" content="Trade ECHO from an account that only a hash-based signature can move. No elliptic-curve key can place an order or withdraw.">
+<link rel="icon" href="/favicon.svg"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300..700&family=Geist+Mono:wght@400&display=swap" rel="stylesheet"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/app.css">
+<script src="/vendor/ethers.umd.min.js" defer></script>
+<style>
+.code{display:block;width:100%;box-sizing:border-box;background:rgba(3,12,10,.7);border:1px solid var(--line2);border-radius:14px;color:var(--ice);font:400 12.5px/1.6 var(--mono);padding:13px 16px;word-break:break-all;margin:0}
+.bar{height:6px;border-radius:99px;background:rgba(223,249,241,.1);overflow:hidden;margin-top:14px}.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#50e3c2,#97fce4);transition:width .15s}
+.how{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:20px}@media(max-width:900px){.how{grid-template-columns:1fr 1fr}}
+.how div{border:1px solid var(--line);border-radius:18px;padding:18px 20px}.how b{display:block;font:500 17px var(--display);color:var(--ice);margin:8px 0 6px}.how span{font:400 10px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--hi)}.how p{font-size:13.5px;line-height:1.5;color:var(--fog);margin:0}
+.row2{display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap}.pad h3{margin-top:0}.pad p.dim{font-size:14px}
+.sigbox{font:400 12px/1.7 var(--mono);color:var(--fog)}.sigbox b{color:var(--hi);font-weight:400}
+</style>
+</head><body>
+<main class="app"><div class="wrap" style="padding:0">
+  <div class="pagehead"><h1>Quantum accounts</h1><p>An account on Elysium that no elliptic-curve key can move. Every order, cancel and withdrawal is authorized by a one-time hash signature, checked by the account contract itself. Your wallet only carries the transaction.</p></div>
+  <div class="how">
+    <div><span>the owner</span><b>A Merkle root</b><p>256 one-time Winternitz keys, derived from one seed in this browser, folded into a single hash stored in the account.</p></div>
+    <div><span>each action</span><b>One key, used once</b><p>The next key signs the exact calls. 67 hash chains, 2,144 bytes, verified onchain with keccak256.</p></div>
+    <div><span>the courier</span><b>Your wallet pays gas</b><p>It sends the transaction and nothing more. Breaking its key moves nothing out of the account.</p></div>
+    <div><span>the book</span><b>Same market, same fills</b><p>The account trades on the same order book as everyone else. The book contract did not change.</p></div>
+  </div>
+
+  <div id="gate" class="empty" style="margin-top:20px"><p style="margin-bottom:18px" id="gateT">Connect a wallet to create a quantum-safe account. The wallet pays gas; it never controls the account.</p><button class="btn solid" id="conn">Connect wallet</button></div>
+
+  <div id="make" style="display:none;margin-top:20px"><div class="grid2">
+    <div class="panel pad"><h3>Create an account</h3><p class="dim">A fresh seed is made in this browser and 256 one-time keys are derived from it. Only their Merkle root goes onchain.</p><button class="btn solid wide" id="create">Create my quantum-safe account</button><div class="bar" id="barW" style="display:none"><i id="bar"></i></div><p class="note" id="prog" style="margin-top:10px"></p></div>
+    <div class="panel pad"><h3>Bring one back</h3><p class="dim">Paste the backup key of an account you made before. It is checked against the chain and stays in this browser.</p><label for="rk">Backup key</label><div class="field"><input id="rk" placeholder="0x…" autocomplete="off" spellcheck="false"></div><button class="btn wide" id="restore">Restore</button></div>
+  </div></div>
+
+  <div id="acct" style="display:none">
+    <div class="stats" style="margin-top:20px"><div><span>account</span><b id="aAddr" style="cursor:pointer" title="Copy the address">…</b></div><div><span>usdc in the account</span><b id="aUsdc">…</b></div><div><span>usdc in the book</span><b id="aCash">…</b></div><div><span>one-time keys left</span><b id="aKeys" class="up">…</b></div></div>
+    <div class="panel pad" style="margin-top:20px"><div style="display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap"><div style="flex:1;min-width:280px"><h3 id="modeH">Trade from this account</h3><p class="dim" id="modeT" style="margin:6px 0 0"></p></div><button class="btn solid" id="mode">Turn on</button></div></div>
+    <div class="grid2" style="margin-top:20px">
+      <div class="panel pad"><h3>Fund it</h3><p class="dim">Send USDC from your wallet to the account. From then on only a one-time key can move it.</p><label for="fAmt">Amount</label><div class="field"><input id="fAmt" inputmode="decimal" placeholder="0.00" autocomplete="off"><em>usdc</em></div><div class="quick"><button data-f="100">100</button><button data-f="1000">1,000</button><button data-f="max">Wallet balance</button></div><button class="btn solid wide" id="fGo">Send to the account</button></div>
+      <div class="panel pad"><h3>Send USDC out</h3><p class="dim">Signed by the next one-time key. Goes to your wallet unless you name another address.</p><label for="oAmt">Amount</label><div class="field"><input id="oAmt" inputmode="decimal" placeholder="0.00" autocomplete="off"><em>usdc</em></div><label for="oTo">To</label><div class="field"><input id="oTo" placeholder="0x…" autocomplete="off" spellcheck="false" style="font-size:13px"></div><button class="btn wide" id="oGo">Sign and send out</button></div>
+    </div>
+    <div class="grid2" style="margin-top:20px">
+      <div class="panel pad"><h3>Backup key</h3><p class="dim">This is the account. Whoever holds it can sign for it, and nothing can replace it if it is lost. It is stored in this browser only.</p><code class="code" id="bk">••••••••••••••••••••••••••••••••••••••••••••••••</code><div class="row2"><button class="btn" id="bkShow">Show</button><button class="btn" id="bkCopy">Copy</button><button class="btn" id="bkSave">Download</button><button class="x" id="bkForget">Remove from this browser</button></div></div>
+      <div class="panel pad"><h3>Key set <span id="kEpoch" class="dim" style="font-size:14px"></span></h3><p class="dim" id="kText"></p><div class="sigbox" id="sig">No signature made in this session yet.</div><div class="row2"><button class="btn" id="rot">Install a new key set</button></div></div>
+    </div>
+  </div>
+  <p class="note" id="foot">Hash-based signatures rest on one assumption: that keccak256 cannot be inverted. Elysium's validators, ordinary wallets and USDC itself still use elliptic-curve signatures; this account removes that key from the path between you and your position.</p>
+</div></main>
+<script type="module">
+import { chrome, APP, $, api, usd, short, copy, wallet, send, toast, why, config } from '/common.js';
+import { ERC20_ABI, QFACTORY_ABI, ACCOUNT_ABI } from '/abi.js';
+import { q, stored, save, forget, treeFor, exec, HEIGHT } from '/qaccount.js';
+import * as QA from '/qaccount.js';
+chrome(APP, null, { app: true });
+const E = () => window.ethers; let cfg = {}, qa = null, st = null, busy = false, shown = false;
+const courier = () => wallet.courier || wallet.signer, ctx = () => ({ courier: courier(), chainId: cfg.chainId, address: qa.address, seed: qa.seed });
+const units = (v) => { const n = parseFloat(v); return n > 0 ? BigInt(Math.round(n * 1e6)) : 0n; };
+const tick = (done, total) => { $('barW').style.display = ''; $('bar').style.width = Math.round((done / total) * 100) + '%'; $('prog').textContent = `Deriving one-time keys: ${done} of ${total}`; };
+async function read() {
+  if (!qa || !wallet.eoa) { st = null; return; }
+  try { const a = new (E().Contract)(qa.address, ACCOUNT_ABI, courier().provider), usdc = new (E().Contract)(cfg.usdc, ERC20_ABI, courier().provider);
+    const [left, epoch, bal, mine, acc] = await Promise.all([a.keysLeft(), a.epoch(), usdc.balanceOf(qa.address), usdc.balanceOf(wallet.eoa), api('/api/account/' + qa.address).catch(() => null)]);
+    st = { left: Number(left), epoch: Number(epoch), bal, mine, cash: acc ? BigInt(acc.cash) : 0n }; } catch {}
+}
+function paint() {
+  const live = !!cfg.qfactory, on = !!wallet.eoa;
+  $('gate').style.display = !live || !on ? '' : 'none'; $('conn').style.display = live ? '' : 'none';
+  $('gateT').textContent = live ? 'Connect a wallet to create a quantum-safe account. The wallet pays gas; it never controls the account.' : 'The account factory is not on this chain yet. The contract and its tests are in the repository.';
+  $('make').style.display = live && on && !qa ? '' : 'none'; $('acct').style.display = live && on && qa ? '' : 'none';
+  if (!qa || !on) return;
+  $('aAddr').textContent = short(qa.address, 8); $('oTo').placeholder = wallet.eoa;
+  if (st) { $('aUsdc').textContent = '$' + usd(st.bal); $('aCash').textContent = '$' + usd(st.cash); $('aKeys').textContent = `${st.left} of ${2 ** HEIGHT}`; $('kEpoch').textContent = '· set ' + st.epoch;
+    $('kText').textContent = st.left <= 1 ? 'Every key of this set but the last is spent. The last one can only install a new set.' : `${2 ** HEIGHT - st.left} keys spent, ${st.left} left. The last key of a set is reserved for installing the next one, so the account can never run dry.`; }
+  $('modeH').textContent = qa.on ? 'Trading from this account' : 'Trade from this account';
+  $('modeT').textContent = qa.on ? 'On. Markets, Portfolio and Agents now act as this account, and every order is signed by a one-time key.' : 'Off. Turn it on and Markets, Portfolio and Agents act as this account instead of your wallet.';
+  $('mode').textContent = qa.on ? 'Turn off' : 'Turn on'; $('mode').className = qa.on ? 'btn' : 'btn solid';
+  const l = QA.last; if (l) $('sig').innerHTML = `Last signature: key <b>#${l.index}</b> of ${l.size} · 67 hash chains · <b>${l.bytes.toLocaleString()} bytes</b><br>message ${short(l.digest, 10)} · tx ${short(l.hash, 10)}`;
+}
+const refresh = async () => { await read(); paint(); };
+const run = async (label, fn) => { if (busy) { toast('Wait for the transaction in progress to finish.'); return null; } busy = true; const rc = await send(label, fn); busy = false; await refresh(); return rc; };
+const sign = (label, calls) => run(label, () => exec(ctx(), calls));
+
+$('conn').onclick = () => wallet.connect().catch((e) => toast(why(e), true));
+$('create').onclick = async () => {
+  if (busy) return; busy = true; $('create').disabled = true;
+  try { const seed = E().hexlify(E().randomBytes(32)), levels = await treeFor(seed, 0, HEIGHT, tick), root = q().rootOf(levels), f = new (E().Contract)(cfg.qfactory, QFACTORY_ABI, courier());
+    const address = await f.addressOf(root, HEIGHT); $('prog').textContent = `Root ${short(root, 10)} · account ${short(address, 8)}`;
+    const rc = await send('Create the account', () => f.create(root, HEIGHT));
+    if (rc) { save(cfg.chainId, { seed, address, on: true }); toast('Account created. Save its backup key.'); setTimeout(() => location.reload(), 900); }
+  } catch (e) { toast(why(e), true); }
+  busy = false; $('create').disabled = false;
+};
+$('restore').onclick = async () => {
+  const seed = $('rk').value.trim().toLowerCase(); if (!/^0x[0-9a-f]{64}$/.test(seed)) return toast('A backup key is 0x followed by 64 hex characters.', true);
+  try { const levels = await treeFor(seed, 0, HEIGHT, tick), f = new (E().Contract)(cfg.qfactory, QFACTORY_ABI, courier()), address = await f.addressOf(q().rootOf(levels), HEIGHT);
+    if ((await courier().provider.getCode(address)) === '0x') return toast('No account on this chain was made from that key.', true);
+    save(cfg.chainId, { seed, address, on: true }); location.reload(); } catch (e) { toast(why(e), true); }
+};
+$('aAddr').onclick = () => copy(qa.address, 'address');
+$('mode').onclick = () => { qa.on = !qa.on; save(cfg.chainId, qa); location.reload(); };
+document.querySelectorAll('[data-f]').forEach((b) => (b.onclick = () => ($('fAmt').value = b.dataset.f === 'max' ? (Number(st?.mine || 0n) / 1e6).toFixed(2) : b.dataset.f)));
+$('fGo').onclick = async () => { const v = units($('fAmt').value); if (!v) return toast('Enter an amount to send.', true); if (st && v > st.mine) return toast('That is more USDC than your wallet holds.', true);
+  if (await run('Send ' + usd(v) + ' USDC to the account', () => new (E().Contract)(cfg.usdc, ERC20_ABI, courier()).transfer(qa.address, v))) $('fAmt').value = ''; };
+$('oGo').onclick = async () => { const v = units($('oAmt').value), to = $('oTo').value.trim() || wallet.eoa; if (!v) return toast('Enter an amount to send out.', true); if (!E().isAddress(to)) return toast('That is not an address.', true); if (st && v > st.bal) return toast('The account holds less than that outside the book.', true);
+  if (await sign('Send ' + usd(v) + ' USDC out', [{ to: cfg.usdc, data: new (E().Interface)(ERC20_ABI).encodeFunctionData('transfer', [to, v]) }])) $('oAmt').value = ''; };
+$('rot').onclick = async () => { if (!st) return; if (!confirm('Install a new set of 256 one-time keys? The keys left in the current set stop working.')) return;
+  const levels = await treeFor(qa.seed, st.epoch + 1, HEIGHT, (d, t) => ($('sig').textContent = `Deriving the next set: ${d} of ${t}`));
+  await sign('Install key set ' + (st.epoch + 1), [{ to: qa.address, data: new (E().Interface)(ACCOUNT_ABI).encodeFunctionData('rotate', [q().rootOf(levels), HEIGHT]) }]); };
+$('bkShow').onclick = () => { shown = !shown; $('bk').textContent = shown ? qa.seed : '••••••••••••••••••••••••••••••••••••••••••••••••'; $('bkShow').textContent = shown ? 'Hide' : 'Show'; };
+$('bkCopy').onclick = () => copy(qa.seed, 'backup key');
+$('bkSave').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ what: 'ECHO quantum-safe account backup', chainId: cfg.chainId, account: qa.address, backupKey: qa.seed }, null, 2)], { type: 'application/json' })); a.download = 'echo-quantum-account-' + qa.address.slice(2, 10) + '.json'; a.click(); };
+$('bkForget').onclick = () => { if (confirm('Remove this account from this browser? Without the backup key it cannot be brought back.')) { forget(cfg.chainId); location.reload(); } };
+wallet.onChange(refresh);
+config().then((c) => { cfg = c; qa = stored(c.chainId); paint(); refresh(); setInterval(refresh, 6000); });
+</script>
+</body></html>

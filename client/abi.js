@@ -37,3 +37,11 @@ export const ORACLE_ABI = [
   'event Reported(uint256 indexed id, address indexed reporter, uint32 value)', 'event Challenged(uint256 indexed id, address indexed challenger, uint32 value)',
   'event Settled(uint256 indexed id, uint32 value, uint8 how)', 'event Dismissed(uint256 indexed id, address indexed challenger)',
 ];
+export const ACCOUNT_ABI = [
+  'function root() view returns (bytes32)', 'function height() view returns (uint32)', 'function next() view returns (uint32)', 'function epoch() view returns (uint32)', 'function keysLeft() view returns (uint256)',
+  'function digest((address to, bytes data)[] calls) view returns (bytes32)',
+  'function execute((address to, bytes data)[] calls, bytes32[67] sig, bytes32[] path) returns (bool ok)',
+  'function rotate(bytes32 root, uint32 height)',
+  'event Executed(uint32 indexed epoch, uint32 indexed index, bool ok, bytes result)', 'event Rotated(uint32 indexed epoch, bytes32 root, uint32 height)',
+];
+export const QFACTORY_ABI = ['function create(bytes32 root, uint32 height) returns (address account)', 'function addressOf(bytes32 root, uint32 height) view returns (address)', 'event Created(address indexed account, bytes32 indexed root, uint32 height)'];

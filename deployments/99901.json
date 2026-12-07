@@ -8,5 +8,6 @@
   "window": 7200,
   "ruling": 259200,
   "feeBps": 100,
-  "block": 18987398
+  "block": 18987398,
+  "qfactory": "0x2Ca21DB1C60de7f70345a0808a41F8715Cbcfa87"
 }

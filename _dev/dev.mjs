@@ -1,7 +1,7 @@
 // Local development: an anvil chain, a mock USDC, the real contracts, a keeper, a quoter and the site.
 // Markets and prices are read from Hyperliquid's public API; nothing here touches Elysium.
 import { ethers } from 'ethers';
-import { deployAll, startAnvil, U } from '../scripts/lib.mjs';
+import { deployAll, deployQuantum, startAnvil, U } from '../scripts/lib.mjs';
 import { ERC20_ABI } from '../client/abi.js';
 
 const PORT = process.env.PORT || '8372', RPC_PORT = +(process.env.RPC_PORT || +PORT + 1), CHAIN = 31337;
@@ -17,7 +17,7 @@ const usdc = new ethers.Contract(d.usdc, [...ERC20_ABI, 'function mint(address,u
 for (const [w, amt] of [[alice, 25_000n], [keeper, 5_000n], [quoter, 2_000_000n]]) await (await usdc.mint(await w.getAddress(), amt * U)).wait();
 await provider.send('evm_setIntervalMining', [1]);
 console.log(`[dev] chain ${anvil.url} · test account ${await alice.getAddress()} holds 25,000 USDC`);
-Object.assign(process.env, { PORT, CHAIN_ID: String(CHAIN), RPC_URL: anvil.url, BOOK_ADDR: d.book, ORACLE_ADDR: d.oracle, START_BLOCK: '0', KEEPER_KEY: key(3), ARBITER_KEY: key(3), DEV_KEY: key(1), EXPLORER: '' });
+Object.assign(process.env, { PORT, CHAIN_ID: String(CHAIN), RPC_URL: anvil.url, BOOK_ADDR: d.book, ORACLE_ADDR: d.oracle, QFACTORY_ADDR: await deployQuantum(deployer), START_BLOCK: '0', KEEPER_KEY: key(3), ARBITER_KEY: key(3), DEV_KEY: key(1), EXPLORER: '' });
 await import('../server/index.js');
 if (process.env.NO_QUOTER !== '1') {
   const { startQuoter } = await import('../scripts/quoter.mjs'), { hl } = await import('../server/hl.js');

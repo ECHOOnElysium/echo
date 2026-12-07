@@ -18,7 +18,7 @@ const EXPLORER = process.env.EXPLORER || 'https://elysium.kinetiq.xyz/explorer';
 const isAddr = (a) => /^0x[0-9a-fA-F]{40}$/.test(a || '');
 const dep = (() => { const f = path.join(ROOT, 'deployments', CHAIN_ID + '.json'); try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; } catch { return {}; } })();
 const pick = (env, key) => (isAddr(process.env[env]) ? process.env[env] : dep[key] || '');
-const BOOK = pick('BOOK_ADDR', 'book'), ORACLE = pick('ORACLE_ADDR', 'oracle');
+const BOOK = pick('BOOK_ADDR', 'book'), ORACLE = pick('ORACLE_ADDR', 'oracle'), QFACTORY = pick('QFACTORY_ADDR', 'qfactory');
 const START_BLOCK = +(process.env.START_BLOCK || dep.block || 0);
 const MINT = isAddr(process.env.ECHO_MINT) ? process.env.ECHO_MINT : '';
 const X_URL = /^https:\/\/(x|twitter)\.com\/[A-Za-z0-9_]{1,15}$/.test(process.env.X_URL || '') ? process.env.X_URL : '';
@@ -138,7 +138,7 @@ async function refreshTape() {
 
 // ------------------------------------------------------------------ API views
 const config = () => ({ name: 'ECHO', chainId: CHAIN_ID, chainHex: '0x' + CHAIN_ID.toString(16), rpcUrl: process.env.PUBLIC_RPC_URL || RPC_URL, explorer: EXPLORER, network: process.env.NETWORK || (MAINNET ? 'Elysium' : 'Local chain'), gas: 'HYPE',
-  book: BOOK, oracle: ORACLE, usdc: K.usdc || '', sink: K.sink || '', feeBps: K.feeBps ?? 0, bond: K.bond || '0', window: K.window || 0, ruling: K.ruling || 0, arbiter: K.arbiter || '',
+  book: BOOK, oracle: ORACLE, qfactory: QFACTORY, usdc: K.usdc || '', sink: K.sink || '', feeBps: K.feeBps ?? 0, bond: K.bond || '0', window: K.window || 0, ruling: K.ruling || 0, arbiter: K.arbiter || '',
   mint: MINT, x: X_URL, gh: GH_URL, keeper: keeperAddr, ...(process.env.DEV_KEY && !MAINNET ? { devKey: process.env.DEV_KEY } : {}) });
 
 const outView = (id) => { const d = catalog.outcomes.get(id) || past.get(id) || { id, title: `Outcome ${id}`, sides: ['Yes', 'No'], category: 'Other', expiry: 0 };
@@ -327,7 +327,7 @@ async function mcpHttp(req, res) {
 
 // ------------------------------------------------------------------ http
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
-const PAGES = { '/': 'index.html', '/markets': 'markets.html', '/market': 'market.html', '/portfolio': 'portfolio.html', '/edge': 'edge.html', '/agents': 'agents.html', '/docs': 'docs.html' };
+const PAGES = { '/': 'index.html', '/markets': 'markets.html', '/market': 'market.html', '/portfolio': 'portfolio.html', '/edge': 'edge.html', '/agents': 'agents.html', '/quantum': 'quantum.html', '/docs': 'docs.html' };
 const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
 const needBook = (res) => { if (book && K.done) return false; json(res, 503, { error: book ? 'the chain is not answering yet' : 'contracts are not deployed on this chain yet' }); return true; };
 
