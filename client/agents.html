@@ -32,6 +32,10 @@ textarea.code{min-height:150px;resize:vertical;outline:0}textarea.code:focus{bor
       <div class="panel" id="txP" style="display:none"><div class="hd"><span>unsigned transactions</span><span id="txN"></span></div><div class="mini txs" id="txs"></div><div class="pad" style="padding-top:0"><button class="btn solid wide" id="sign">Connect wallet to sign</button><p class="note" style="margin-top:12px">This is the step the agent does with its own key. Here your wallet stands in for it.</p></div></div>
     </div>
   </div>
+  <div class="panel pad" style="margin-top:20px" id="kit"><h3>An agent with no wallet</h3><p class="dim" style="font-size:14px">An agent does not need a wallet or a gas token. The agent kit makes a quantum-safe account owned by one-time hash keys, signs each batch of calls locally, and hands the signature to ECHO's relay through <b style="color:var(--ice);font-weight:400">create_quantum_account</b>, <b style="color:var(--ice);font-weight:400">get_quantum_account</b> and <b style="color:var(--ice);font-weight:400">relay_quantum_calls</b>. The relay pays the gas and cannot change what was signed.</p><pre class="code" style="margin-top:14px;min-height:0">git clone https://github.com/ECHOOnElysium/echo && cd echo && npm install
+node agent/echo-agent.mjs new                  # keys stay in ./echo-agent.json
+node agent/echo-agent.mjs buy 1234 yes 55 100  # market, side, price in cents, shares
+node agent/echo-agent.mjs status</pre></div>
   <p class="note">Reads come from Hyperliquid's public API and from the book and oracle contracts on Elysium. Orders built here are ordinary transactions to the book contract: an agent can also build them itself from the ABI in the repository.</p>
 </div></main>
 <script type="module">

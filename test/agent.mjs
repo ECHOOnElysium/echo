@@ -24,7 +24,7 @@ try {
   ok(init.result.serverInfo.name === 'echo' && init.result.capabilities.tools, 'initialize answers');
   ok((await post({ jsonrpc: '2.0', method: 'notifications/initialized' })).status === 202, 'a notification gets 202');
   const list = (await rpc('tools/list')).result.tools;
-  ok(list.length === 8 && list.every((t) => t.inputSchema.type === 'object' && t.description.length > 20), 'eight described tools');
+  ok(list.length === 11 && list.every((t) => t.inputSchema.type === 'object' && t.description.length > 20), 'eleven described tools');
   ok((await rpc('nope')).error.code === -32601, 'unknown method is refused');
   ok((await rpc('tools/call', { name: 'nope' })).error.code === -32602, 'unknown tool is refused');
   ok((await (await post([{ jsonrpc: '2.0', id: 1, method: 'ping' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' }])).json()).length === 2, 'a batch is answered');

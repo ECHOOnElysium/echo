@@ -42,7 +42,7 @@ export function chrome(links = APP, cta = ['/markets', 'Open markets'], { app = 
     if (c.x) { a += `<a class="pbtn xbtn" href="${c.x}" target="_blank" rel="noopener" aria-label="ECHO on X">${X_ICO}</a>`; b += `<a href="${c.x}" target="_blank" rel="noopener">X</a>`; }
     if (c.book && c.explorer) b += `<a href="${c.explorer}/address/${c.book}" target="_blank" rel="noopener">Book on explorer</a><a href="${c.explorer}/address/${c.oracle}" target="_blank" rel="noopener">Oracle on explorer</a>`;
     s.innerHTML = a; e.innerHTML = b; });
-  if (app) { $('wbtn').onclick = () => (wallet.account ? (location.pathname === '/portfolio' ? wallet.disconnect() : (location.href = '/portfolio')) : wallet.connect().catch((e) => toast(why(e), true))); wallet.onChange(paintWallet); wallet.restore(); }
+  if (app) { $('wbtn').onclick = () => (wallet.account ? (location.pathname === '/portfolio' ? wallet.disconnect() : (location.href = '/portfolio')) : wallet.connect().catch((e) => { toast(why(e), !e.goQuantum); if (e.goQuantum && location.pathname !== '/quantum') setTimeout(() => (location.href = '/quantum'), 1400); })); wallet.onChange(paintWallet); wallet.restore(); }
   return h;
 }
 function paintWallet() { const b = $('wbtn'); if (!b) return; b.textContent = wallet.account ? (wallet.quantum ? 'Q · ' : '') + short(wallet.account) + (location.pathname === '/portfolio' ? ' · disconnect' : '') : 'Connect wallet'; b.title = wallet.account ? (location.pathname === '/portfolio' ? 'Disconnect' : 'Open your portfolio') : ''; }
@@ -52,35 +52,39 @@ export function caBar(el, mint) { if (!el) return; el.innerHTML = `<span class="
 const E = () => window.ethers;
 const subs = [];
 export const wallet = {
-  account: '', signer: null, book: null, usdc: null, oracle: null, dev: false, eoa: '', courier: null, quantum: false,
+  account: '', signer: null, book: null, usdc: null, oracle: null, dev: false, eoa: '', courier: null, quantum: false, walletless: false,
   onChange(fn) { subs.push(fn); },
-  async restore() { const how = localStorage.getItem('echo_wallet'); if (!how) return; try { await this.connect(how, true); } catch {} },
+  async restore() { const how = localStorage.getItem('echo_wallet'); if (!how) return; if (how === 'quantum' && !qStored((await config()).chainId)) return localStorage.removeItem('echo_wallet'); try { await this.connect(how, true); } catch {} },
   async connect(how, quiet) {
     const cfg = await config(); if (!cfg.book) throw new Error('The contracts are not deployed on this chain yet.');
     if (!E()) throw new Error('The wallet library did not load. Reload the page.');
-    how ||= window.ethereum ? 'injected' : cfg.devKey ? 'dev' : '';
-    if (how === 'dev' && cfg.devKey) { this.signer = new (E().NonceManager)(new (E().Wallet)(cfg.devKey, new (E().JsonRpcProvider)(cfg.rpcUrl, cfg.chainId, { staticNetwork: true, cacheTimeout: -1 }))); this.dev = true; }
+    const qa = qStored(cfg.chainId), free = !!(qa && cfg.relay && cfg.qfactory); let reader = null;
+    how ||= window.ethereum ? 'injected' : cfg.devKey ? 'dev' : free ? 'quantum' : '';
+    // no wallet at all: the quantum-safe account signs, ECHO's relay carries the transaction
+    if (how === 'quantum') { if (!free) { if (quiet) return; throw new Error('Create a quantum-safe account first.'); } reader = new (E().JsonRpcProvider)(cfg.rpcUrl, cfg.chainId, { staticNetwork: true, batchMaxCount: 1 }); this.signer = null; this.dev = false; }
+    else if (how === 'dev' && cfg.devKey) { this.signer = new (E().NonceManager)(new (E().Wallet)(cfg.devKey, new (E().JsonRpcProvider)(cfg.rpcUrl, cfg.chainId, { staticNetwork: true, cacheTimeout: -1 }))); this.dev = true; }
     else if (window.ethereum) {
       if (quiet) { const accts = await window.ethereum.request({ method: 'eth_accounts' }); if (!accts.length) return; } else await window.ethereum.request({ method: 'eth_requestAccounts' });
       try { await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: cfg.chainHex }] }); }
       catch (e) { if (e.code === 4902 || /unrecognized|not been added/i.test(e.message || '')) await window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{ chainId: cfg.chainHex, chainName: cfg.network, nativeCurrency: { name: cfg.gas, symbol: cfg.gas, decimals: 18 }, rpcUrls: [cfg.rpcUrl], blockExplorerUrls: cfg.explorer ? [cfg.explorer] : [] }] }); else throw e; }
       this.signer = await new (E().BrowserProvider)(window.ethereum).getSigner(); this.dev = false; how = 'injected';
       if (!this._hooked) { this._hooked = true; window.ethereum.on?.('accountsChanged', () => location.reload()); window.ethereum.on?.('chainChanged', () => location.reload()); }
-    } else throw new Error('No wallet found. Install a wallet such as MetaMask or Rabby, then reload.');
-    this.account = await this.signer.getAddress();
-    this.book = new (E().Contract)(cfg.book, BOOK_ABI, this.signer); this.usdc = new (E().Contract)(cfg.usdc, ERC20_ABI, this.signer); this.oracle = new (E().Contract)(cfg.oracle, ORACLE_ABI, this.signer);
-    this.eoa = this.account; this.courier = this.signer; this.quantum = false;
+    } else throw Object.assign(new Error(cfg.relay && cfg.qfactory ? 'No wallet found. You do not need one: opening Quantum accounts.' : 'No wallet found. Install a wallet such as MetaMask or Rabby, then reload.'), { goQuantum: !!(cfg.relay && cfg.qfactory) });
+    this.walletless = how === 'quantum'; this.quantum = false;
+    if (this.walletless) { this.eoa = ''; this.courier = null; }
+    else { this.account = await this.signer.getAddress();
+      this.book = new (E().Contract)(cfg.book, BOOK_ABI, this.signer); this.usdc = new (E().Contract)(cfg.usdc, ERC20_ABI, this.signer); this.oracle = new (E().Contract)(cfg.oracle, ORACLE_ABI, this.signer);
+      this.eoa = this.account; this.courier = this.signer; }
     // trading from a quantum-safe account: every call is signed by a one-time hash key and carried by the wallet above
-    const qa = qStored(cfg.chainId);
-    if (qa && qa.on && cfg.qfactory) {
-      const ctx = { courier: this.courier, chainId: cfg.chainId, address: qa.address, seed: qa.seed };
+    if (qa && (qa.on || this.walletless) && cfg.qfactory) {
+      const ctx = { courier: this.courier, provider: reader || this.courier.provider, chainId: cfg.chainId, address: qa.address, seed: qa.seed };
       const via = (addr, abi) => { const I = new (E().Interface)(abi); return new Proxy({ target: addr }, { get: (t, p) => (p in t ? t[p] : typeof p !== 'string' || p === 'then' ? undefined : (...a) => qExec(ctx, [{ to: addr, data: I.encodeFunctionData(p, a) }])) }); };
       this.account = qa.address; this.quantum = true; this.book = via(cfg.book, BOOK_ABI); this.usdc = via(cfg.usdc, ERC20_ABI); this.oracle = via(cfg.oracle, ORACLE_ABI);
-      this.signer = { provider: ctx.courier.provider, getAddress: async () => qa.address, reset: () => ctx.courier.reset?.(), sendTransaction: (t) => qExec(ctx, [{ to: t.to, data: t.data }]) };
+      this.signer = { provider: ctx.provider, getAddress: async () => qa.address, reset: () => ctx.courier?.reset?.(), sendTransaction: (t) => qExec(ctx, [{ to: t.to, data: t.data }]) };
     }
     localStorage.setItem('echo_wallet', how); subs.forEach((f) => f());
   },
-  disconnect() { localStorage.removeItem('echo_wallet'); this.account = this.eoa = ''; this.quantum = false; this.signer = this.courier = this.book = this.usdc = this.oracle = null; subs.forEach((f) => f()); },
+  disconnect() { localStorage.removeItem('echo_wallet'); this.account = this.eoa = ''; this.quantum = this.walletless = false; this.signer = this.courier = this.book = this.usdc = this.oracle = null; subs.forEach((f) => f()); },
   account$() { return this.account ? api('/api/account/' + this.account) : Promise.resolve(null); },
 };
 const REASONS = { settling: 'This market is settling: a result has been reported, so trading is closed.', 'would trade': 'A post-only order cannot trade on entry. Move the price away from the other side.', amount: 'The amount is not valid. The minimum is 1 share, in steps of 0.001.', price: 'The price must be between 0.1¢ and 99.9¢.', 'transfer failed': 'The USDC transfer failed. Check your balance and allowance.', 'not your order': 'That order belongs to another address.', 'not final': 'This market has no final result yet.', 'no shares': 'You hold no shares in this market.', 'nothing owed': 'There is nothing to collect.' };

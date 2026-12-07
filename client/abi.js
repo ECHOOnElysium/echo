@@ -45,3 +45,5 @@ export const ACCOUNT_ABI = [
   'event Executed(uint32 indexed epoch, uint32 indexed index, bool ok, bytes result)', 'event Rotated(uint32 indexed epoch, bytes32 root, uint32 height)',
 ];
 export const QFACTORY_ABI = ['function create(bytes32 root, uint32 height) returns (address account)', 'function addressOf(bytes32 root, uint32 height) view returns (address)', 'event Created(address indexed account, bytes32 indexed root, uint32 height)'];
+/** keccak256 of the code every account made by HashAccountFactory runs. The account has no immutables, so it is one value. */
+export const ACCOUNT_CODEHASH = '0x0a8b824d0216e079c84c99d693db750e5124b39bf73289c8738cc5b9f521b9ff';

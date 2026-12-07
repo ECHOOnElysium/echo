@@ -7,7 +7,7 @@ import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ethers } from 'ethers';
-import { ERC20_ABI, BOOK_ABI, ORACLE_ABI } from '../client/abi.js';
+import { ERC20_ABI, BOOK_ABI, ORACLE_ABI, ACCOUNT_ABI, QFACTORY_ABI, ACCOUNT_CODEHASH } from '../client/abi.js';
 import { hl, buildCatalog, describeOutcome, describeQuestion, settled as hlSettled } from './hl.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), CLIENT = path.join(ROOT, 'client');
@@ -139,7 +139,7 @@ async function refreshTape() {
 // ------------------------------------------------------------------ API views
 const config = () => ({ name: 'ECHO', chainId: CHAIN_ID, chainHex: '0x' + CHAIN_ID.toString(16), rpcUrl: process.env.PUBLIC_RPC_URL || RPC_URL, explorer: EXPLORER, network: process.env.NETWORK || (MAINNET ? 'Elysium' : 'Local chain'), gas: 'HYPE',
   book: BOOK, oracle: ORACLE, qfactory: QFACTORY, usdc: K.usdc || '', sink: K.sink || '', feeBps: K.feeBps ?? 0, bond: K.bond || '0', window: K.window || 0, ruling: K.ruling || 0, arbiter: K.arbiter || '',
-  mint: MINT, x: X_URL, gh: GH_URL, keeper: keeperAddr, ...(process.env.DEV_KEY && !MAINNET ? { devKey: process.env.DEV_KEY } : {}) });
+  mint: MINT, x: X_URL, gh: GH_URL, keeper: keeperAddr, relay: relayAddr, ...(process.env.DEV_KEY && !MAINNET ? { devKey: process.env.DEV_KEY } : {}) });
 
 const outView = (id) => { const d = catalog.outcomes.get(id) || past.get(id) || { id, title: `Outcome ${id}`, sides: ['Yes', 'No'], category: 'Other', expiry: 0 };
   return { id, title: d.title, sides: d.sides, kind: d.kind || 'binary', fallback: !!d.fallback, hl: hlMid(id, 0), live: catalog.outcomes.has(id), ...snapOf(id) }; };
@@ -191,7 +191,7 @@ async function accountView(who) {
   const v = { address: who, cash: head[0].toString(), wallet: head[2].toString(), allowance: head[3].toString(), owed: head[4].toString(), positions, orders };
   acctCache.set(who, { at: Date.now(), v }); if (acctCache.size > 2000) acctCache.clear(); return v;
 }
-const statsView = () => ({ live: !!book && !!chainAt, block, markets: catalog.outcomes.size, questions: catalog.groups.filter((g) => g.question !== null).length, used: listed.length, ...totals, hlAt, chainAt, keeper: !!keeper, agentCalls: mcpCalls, agentTools: MCP_TOOLS.length });
+const statsView = () => ({ live: !!book && !!chainAt, block, markets: catalog.outcomes.size, questions: catalog.groups.filter((g) => g.question !== null).length, used: listed.length, ...totals, hlAt, chainAt, keeper: !!keeper, relayed, agentCalls: mcpCalls, agentTools: MCP_TOOLS.length });
 
 // ------------------------------------------------------------------ keeper: carry Hyperliquid settlements onto the chain
 // The keeper key posts bonds and pays gas. It never holds user funds. Without it the site still works and anyone
@@ -245,6 +245,60 @@ await every(refreshCatalog, +(process.env.HL_META_MS || 60_000));
 every(refreshMids, +(process.env.HL_MIDS_MS || 5000));
 await every(async function chainLoop() { await refreshChain(); await refreshTape(); }, +(process.env.CHAIN_MS || (MAINNET ? 20_000 : 2500)));
 if (keeper || arbiterKey) every(keeperRun, +(process.env.KEEPER_MS || (MAINNET ? 60_000 : 4000)));
+
+// ------------------------------------------------------------------ relay: carry a quantum-safe account's signed calls onto the chain
+// The relay pays gas and nothing else. An account obeys only its own one-time keys, so the relay cannot change,
+// reorder or invent a call, and any wallet can carry the same signed calls if the relay is down.
+const relayer = QFACTORY && book ? (process.env.RELAYER_KEY ? new ethers.NonceManager(new ethers.Wallet(process.env.RELAYER_KEY, provider)) : keeper) : null;
+const relayAddr = relayer ? await relayer.getAddress() : '';
+const factoryC = QFACTORY ? new ethers.Contract(QFACTORY, QFACTORY_ABI, provider) : null;
+const RL = { perMin: +(process.env.RELAY_PER_MIN || 10), perDay: +(process.env.RELAY_PER_DAY || 400), creates: +(process.env.RELAY_CREATES_PER_DAY || 6), all: +(process.env.RELAY_ALL_PER_MIN || 90) };
+const hits = new Map(), known = new Set(), sentBy = new Map(); let relayed = 0;
+const allow = (key, max, ms) => { const now = Date.now(), a = (hits.get(key) || []).filter((t) => now - t < ms); if (a.length >= max) { hits.set(key, a); return false; } a.push(now); hits.set(key, a); if (hits.size > 20000) hits.clear(); return true; };
+const bad = (m, code = 400) => { throw Object.assign(new Error(m), { http: code }); };
+const isH32 = (h) => typeof h === 'string' && /^0x[0-9a-fA-F]{64}$/.test(h);
+const relayOn = () => (relayer ? true : bad('the relay is not running on this server; any wallet can carry the same signed calls', 503));
+async function qAccount(address) {
+  if (!known.has(address)) { const code = await provider.getCode(address); if (code === '0x') bad('there is no account at that address'); if (ethers.keccak256(code) !== ACCOUNT_CODEHASH) bad('that address is not an ECHO quantum-safe account'); known.add(address); }
+  const c = new ethers.Contract(address, ACCOUNT_ABI, provider), [next, epoch, height] = (await Promise.all([c.next(), c.epoch(), c.height()])).map(Number);
+  return { c, next, epoch, height, left: 2 ** height - next };
+}
+const cleanCalls = (account, calls) => { if (!Array.isArray(calls) || !calls.length || calls.length > 6) bad('send between one and six calls');
+  const open = new Set([BOOK, ORACLE, K.usdc, account].map((x) => String(x).toLowerCase()));
+  return calls.map((c) => { if (!isAddr(c?.to) || typeof c.data !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(c.data) || c.data.length > 4098) bad('each call needs a "to" address and hex "data"');
+    if (!open.has(c.to.toLowerCase())) bad('the relay only carries calls to the book, the oracle, USDC and the account itself'); return { to: ethers.getAddress(c.to.toLowerCase()), data: c.data.toLowerCase() }; }); };
+const qDigest = (account, epoch, index, calls) => ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(['uint256', 'address', 'uint32', 'uint32', 'tuple(address to, bytes data)[]'], [CHAIN_ID, account, epoch, index, calls]));
+async function relayCreate(b, ip) {
+  relayOn(); const height = Number(b.height); if (!isH32(b.root) || !Number.isInteger(height) || height < 3 || height > 16) bad('root must be 32 bytes of hex and height a whole number from 3 to 16');
+  const address = await factoryC.addressOf(b.root, height);
+  if ((await provider.getCode(address)) !== '0x') return { address, existed: true };
+  if (!allow('c:' + ip, RL.creates, 86400e3)) bad('that is enough new accounts from one place for today', 429);
+  if (!allow('all', RL.all, 60e3)) bad('the relay is busy; try again in a minute', 429);
+  try { const tx = await factoryC.connect(relayer).create(b.root, height); relayed++; return { address, hash: tx.hash }; } catch (e) { relayer.reset?.(); throw e; }
+}
+async function relayExecute(b) {
+  relayOn(); const account = isAddr(b.account) ? ethers.getAddress(b.account.toLowerCase()) : bad('account must be a 0x address'), calls = cleanCalls(account, b.calls);
+  if (!Array.isArray(b.sig) || b.sig.length !== 67 || !b.sig.every(isH32)) bad('sig must be the 67 hashes of a one-time signature');
+  if (!Array.isArray(b.path) || b.path.length > 20 || !b.path.every(isH32)) bad('path must be the Merkle path of the key');
+  const a = await qAccount(account), id = account + ':' + a.epoch + ':' + a.next, was = sentBy.get(id);
+  if (was && Date.now() - was.at < 120e3) return { hash: was.hash, epoch: a.epoch, index: a.next, again: true };
+  if (!allow('a:' + account, RL.perMin, 60e3) || !allow('d:' + account, RL.perDay, 86400e3)) bad('this account is sending faster than the relay carries; try again in a minute', 429);
+  if (!allow('all', RL.all, 60e3)) bad('the relay is busy; try again in a minute', 429);
+  // a generous, fixed gas limit: unused gas costs nothing, and the dry run below runs under the same limit
+  const gasLimit = 600000n + BigInt(a.height) * 9000n + BigInt(calls.length) * 900000n; let fine;
+  try { fine = await a.c.execute.staticCall(calls, b.sig, b.path, { from: relayAddr, gasLimit }); } catch (e) { bad('the account refused that signature: ' + (e.reason || e.revert?.args?.[0] || 'it does not match key ' + a.next + ' of set ' + a.epoch)); }
+  if (!fine) bad('those calls would fail inside the account, so nothing was sent and no key was spent');
+  try { const tx = await a.c.connect(relayer).execute(calls, b.sig, b.path, { gasLimit }); sentBy.set(id, { hash: tx.hash, at: Date.now() }); if (sentBy.size > 5000) sentBy.clear(); relayed++; return { hash: tx.hash, epoch: a.epoch, index: a.next }; }
+  catch (e) { relayer.reset?.(); throw e; }
+}
+async function relayHttp(req, res) {
+  if (req.method !== 'POST') return json(res, 405, { error: 'POST { op: "create", root, height } or { op: "execute", account, calls, sig, path }', relay: relayAddr });
+  let raw = ''; for await (const c of req) { raw += c; if (raw.length > 40000) return json(res, 413, { error: 'too large' }); }
+  let b; try { b = JSON.parse(raw); } catch { return json(res, 400, { error: 'send JSON' }); }
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  try { return json(res, 200, b.op === 'create' ? await relayCreate(b, ip) : b.op === 'execute' ? await relayExecute(b) : bad('op must be create or execute')); }
+  catch (e) { return json(res, e.http || 502, { error: e.http ? e.message : 'the chain did not take it: ' + (e.shortMessage || e.message) }); }
+}
 
 // ------------------------------------------------------------------ agents: the same data and the same orders as the app, as MCP tools
 // Streamable HTTP, JSON responses. The build_* tools return unsigned transactions; the agent signs them with its own key.
@@ -300,6 +354,14 @@ const MCP_TOOLS = [
     run: (a) => { ready(); const id = argId(a.market); if (snapOf(id).status !== 3) fail('that market has no final result yet'); return txOut('', [{ to: BOOK, data: book.interface.encodeFunctionData('redeem', [id]), description: `Redeem market ${id}` }], { redeems: id }); } },
   { name: 'build_withdraw', description: 'Build the unsigned transaction that sends USDC from the book balance to the wallet.', props: { amount_usdc: { type: 'number' } }, req: ['amount_usdc'],
     run: (a) => { ready(); const v = Number(a.amount_usdc); if (!(v > 0)) fail('amount_usdc must be more than zero'); return txOut('', [{ to: BOOK, data: book.interface.encodeFunctionData('withdraw', [BigInt(Math.round(v * 1e6))]), description: `Withdraw ${v} USDC` }], { withdraws_usdc: v }); } },
+  { name: 'get_quantum_account', description: "The state of a quantum-safe account: which one-time key signs next, how many are left, and, when transactions are given, the exact 32-byte message that key must sign for them. A quantum-safe account is a contract owned by a Merkle root of Winternitz one-time keys; it needs no wallet, because ECHO's relay pays the gas.", props: { address: P.address, transactions: { type: 'array', description: 'Optional. The transactions from a build_* tool, as { to, data }.', items: { type: 'object' } } }, req: ['address'],
+    run: async (a) => { const who = argAddr(a.address), s = await qAccount(who), out = { address: who, chainId: CHAIN_ID, key_set: s.epoch, next_key: s.next, keys_in_set: 2 ** s.height, keys_left: s.left, tree_height: s.height, relay: relayAddr || null, signature: 'Winternitz, w=16, keccak256, 67 chains (64 message digits and 3 checksum digits). The last key of a set can only install the next set.' };
+      if (a.transactions) { const calls = cleanCalls(who, a.transactions); out.calls = calls; out.message = qDigest(who, s.epoch, s.next, calls); out.next = 'Sign "message" with key ' + s.next + ' of set ' + s.epoch + ', then pass calls, sig and path to relay_quantum_calls.'; }
+      return out; } },
+  { name: 'create_quantum_account', description: 'Create a quantum-safe account from the Merkle root of a set of one-time keys. The relay pays the gas, so no wallet is needed. Send USDC to the returned address to fund it.', props: { root: { type: 'string', description: 'Merkle root of the key set, 32 bytes of hex.' }, height: { type: 'integer', description: 'Depth of the tree: the set holds 2^height keys. 8 gives 256.' } }, req: ['root', 'height'],
+    run: async (a) => { const r = await relayCreate(a, 'mcp'); return { ...r, chainId: CHAIN_ID, fund: 'Send USDC on Elysium to ' + r.address + '. Only its one-time keys can move it from there.' }; } },
+  { name: 'relay_quantum_calls', description: "Send calls signed by a quantum-safe account's next one-time key. The relay checks the signature against the account, dry-runs the calls, pays the gas and returns the transaction hash. Calls that would fail are refused before a key is spent.", props: { account: P.address, calls: { type: 'array', items: { type: 'object' }, description: 'The calls that were signed, as { to, data }.' }, sig: { type: 'array', items: { type: 'string' }, description: '67 hashes.' }, path: { type: 'array', items: { type: 'string' }, description: 'Merkle path of the key, bottom up.' } }, req: ['account', 'calls', 'sig', 'path'],
+    run: (a) => relayExecute(a) },
 ];
 const MCP_LIST = MCP_TOOLS.map((t) => ({ name: t.name, description: t.description, inputSchema: { type: 'object', properties: t.props, required: t.req, additionalProperties: false } }));
 let mcpCalls = 0;
@@ -307,7 +369,7 @@ async function mcpOne(m) {
   if (!m || m.jsonrpc !== '2.0' || typeof m.method !== 'string') return { jsonrpc: '2.0', id: m?.id ?? null, error: { code: -32600, message: 'invalid request' } };
   if (m.id === undefined || m.id === null) return null; // a notification: nothing to answer
   const ok = (result) => ({ jsonrpc: '2.0', id: m.id, result });
-  if (m.method === 'initialize') return ok({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'echo', version: '1.0.0' }, instructions: "ECHO is an onchain order book on Elysium that mirrors Hyperliquid's HIP-4 outcome markets under the same outcome ids. Read with search_markets, get_market, get_edge and get_account. The build_* tools return unsigned transactions for the agent to sign with its own key; ECHO holds no keys and no funds." });
+  if (m.method === 'initialize') return ok({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'echo', version: '1.0.0' }, instructions: "ECHO is an onchain order book on Elysium that mirrors Hyperliquid's HIP-4 outcome markets under the same outcome ids. Read with search_markets, get_market, get_edge and get_account. The build_* tools return unsigned transactions for the agent to sign with its own key; ECHO holds no keys and no funds. An agent with no wallet can trade from a quantum-safe account: create_quantum_account, get_quantum_account and relay_quantum_calls." });
   if (m.method === 'ping') return ok({});
   if (m.method === 'tools/list') return ok({ tools: MCP_LIST });
   if (m.method === 'tools/call') { const t = MCP_TOOLS.find((x) => x.name === m.params?.name); if (!t) return { jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'unknown tool' } };
@@ -335,6 +397,7 @@ http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'), u = url.pathname;
   try {
     if (u === '/mcp') return await mcpHttp(req, res);
+    if (u === '/api/relay') return await relayHttp(req, res);
     if (u === '/api/config') return json(res, 200, config());
     if (u === '/api/stats') return json(res, 200, statsView());
     if (u === '/api/markets') return json(res, 200, marketsView());
